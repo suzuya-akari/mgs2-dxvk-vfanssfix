@@ -46,12 +46,25 @@ jobs:
           if (-not (Test-Path "$path\mscorlib.dll")) { throw "Reference assemblies not found at $path" }
           "FRAMEWORK_PATH_OVERRIDE=$path" >> $env:GITHUB_ENV
 
-      # Shows whether the System.Runtime facade exists (fixes CS0012 on ValueType)
-      - name: List facades
+      # CS0012 fix: System.ValueTuple (netstandard1.0) needs the System.Runtime facade,
+      # which the project doesn't reference. Inject it into the csproj before building.
+      - name: Add System.Runtime facade reference to csproj
         shell: pwsh
         run: |
-          $f = Join-Path $env:FRAMEWORK_PATH_OVERRIDE "Facades"
-          if (Test-Path $f) { Get-ChildItem $f | Select-Object -ExpandProperty Name } else { Write-Host "No Facades folder at $f" }
+          $facade = Join-Path $env:FRAMEWORK_PATH_OVERRIDE "Facades\System.Runtime.dll"
+          if (-not (Test-Path $facade)) {
+            Write-Host "Facades folder contents:"
+            Get-ChildItem (Join-Path $env:FRAMEWORK_PATH_OVERRIDE "Facades") -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
+            throw "System.Runtime.dll facade not found at $facade"
+          }
+          $csproj = Get-ChildItem -Path $env:SLN_DIR -Filter *.csproj -Recurse | Select-Object -First 1
+          Write-Host "Patching $($csproj.FullName)"
+          $xml = Get-Content -Raw -LiteralPath $csproj.FullName
+          $ref = "<Reference Include=`"System.Runtime`"><HintPath>$facade</HintPath><Private>False</Private></Reference>"
+          $pattern = '<Reference Include="System" />'
+          if ($xml -notmatch [regex]::Escape($pattern)) { throw "Could not find anchor reference in csproj" }
+          $xml = $xml.Replace($pattern, "$pattern`n    $ref")
+          Set-Content -LiteralPath $csproj.FullName -Value $xml -Encoding UTF8
 
       - name: Build (Release)
         shell: pwsh
@@ -62,7 +75,6 @@ jobs:
             $facades = Join-Path $env:FRAMEWORK_PATH_OVERRIDE "Facades"
             $extra += "/p:FrameworkPathOverride=$env:FRAMEWORK_PATH_OVERRIDE"
             $extra += "/p:AdditionalLibPaths=$facades"
-            $extra += "/p:ImplicitlyExpandDesignTimeFacades=true"
           }
           msbuild "$env:SLN_NAME" /p:Configuration=Release /m @extra
 
