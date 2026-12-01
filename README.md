@@ -4,7 +4,7 @@
 What is :
 -------------------
 
-Homemade fix that aim to correct all minor (and major) flaws in Metal Gear Solid 2 for PC.
+Homemade fix that aim to correct all minor (and major) flaws in Metal Gear Solid 2 for PC. Forked from VFanss original fix, implement new fix from others like SamyCola, etc.
 
 Minigallery :
 -------------------
