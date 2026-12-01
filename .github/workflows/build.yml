@@ -1,1 +1,70 @@
+name: build-from-zip
 
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Finds the first .zip in the repo root and unpacks it into ./src
+      - name: Unpack source zip
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem -Path . -Filter *.zip -File | Select-Object -First 1
+          if (-not $zip) { throw "No .zip file found in the repo root." }
+          Write-Host "Unpacking $($zip.Name)"
+          Expand-Archive -Path $zip.FullName -DestinationPath src -Force
+
+          # Locate the solution wherever the zip put it
+          $sln = Get-ChildItem -Path src -Filter *.sln -Recurse | Select-Object -First 1
+          if (-not $sln) { throw "No .sln found inside the zip." }
+          Write-Host "Solution: $($sln.FullName)"
+          "SLN_DIR=$($sln.DirectoryName)" >> $env:GITHUB_ENV
+          "SLN_NAME=$($sln.Name)" >> $env:GITHUB_ENV
+
+      - uses: microsoft/setup-msbuild@v2
+
+      - uses: NuGet/setup-nuget@v2
+
+      - name: Restore NuGet packages
+        shell: pwsh
+        working-directory: ${{ env.SLN_DIR }}
+        run: nuget restore "$env:SLN_NAME"
+
+      # The project targets .NET Framework 4.5.2, which newer VS images may not ship.
+      # If the targeting pack is missing, pull the reference assemblies from NuGet.
+      - name: Ensure .NET 4.5.2 reference assemblies
+        shell: pwsh
+        run: |
+          $pack = "${env:ProgramFiles(x86)}\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.5.2"
+          if (Test-Path $pack) {
+            Write-Host "4.5.2 targeting pack already installed."
+          } else {
+            Write-Host "4.5.2 targeting pack missing, installing reference assemblies from NuGet."
+            nuget install Microsoft.NETFramework.ReferenceAssemblies.net452 -Version 1.0.3 -OutputDirectory "$env:RUNNER_TEMP\refasm"
+            $path = "$env:RUNNER_TEMP\refasm\Microsoft.NETFramework.ReferenceAssemblies.net452.1.0.3\build\.NETFramework\v4.5.2"
+            if (-not (Test-Path $path)) { throw "Reference assemblies not found at $path" }
+            "FRAMEWORK_PATH_OVERRIDE=$path" >> $env:GITHUB_ENV
+          }
+
+      - name: Build (Release)
+        shell: pwsh
+        working-directory: ${{ env.SLN_DIR }}
+        run: |
+          $extra = @()
+          if ($env:FRAMEWORK_PATH_OVERRIDE) {
+            $extra += "/p:FrameworkPathOverride=$env:FRAMEWORK_PATH_OVERRIDE"
+          }
+          msbuild "$env:SLN_NAME" /p:Configuration=Release /m @extra
+
+      # Costura embeds the dependencies, so the exe is self-contained
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MGS2SSetup
+          path: src/**/bin/Release/MGS2SSetup.exe
+          if-no-files-found: error
