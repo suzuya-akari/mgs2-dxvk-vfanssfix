@@ -36,8 +36,8 @@ jobs:
         working-directory: ${{ env.SLN_DIR }}
         run: nuget restore "$env:SLN_NAME"
 
-      # The project targets .NET Framework 4.5.2, and the runner's targeting pack folder
-      # is missing/empty (MSB3644), so always use the reference assemblies from NuGet.
+      # The runner's .NET 4.5.2 targeting pack is missing (MSB3644), so use the
+      # reference assemblies from NuGet instead.
       - name: Get .NET 4.5.2 reference assemblies
         shell: pwsh
         run: |
@@ -46,13 +46,23 @@ jobs:
           if (-not (Test-Path "$path\mscorlib.dll")) { throw "Reference assemblies not found at $path" }
           "FRAMEWORK_PATH_OVERRIDE=$path" >> $env:GITHUB_ENV
 
+      # Shows whether the System.Runtime facade exists (fixes CS0012 on ValueType)
+      - name: List facades
+        shell: pwsh
+        run: |
+          $f = Join-Path $env:FRAMEWORK_PATH_OVERRIDE "Facades"
+          if (Test-Path $f) { Get-ChildItem $f | Select-Object -ExpandProperty Name } else { Write-Host "No Facades folder at $f" }
+
       - name: Build (Release)
         shell: pwsh
         working-directory: ${{ env.SLN_DIR }}
         run: |
           $extra = @()
           if ($env:FRAMEWORK_PATH_OVERRIDE) {
+            $facades = Join-Path $env:FRAMEWORK_PATH_OVERRIDE "Facades"
             $extra += "/p:FrameworkPathOverride=$env:FRAMEWORK_PATH_OVERRIDE"
+            $extra += "/p:AdditionalLibPaths=$facades"
+            $extra += "/p:ImplicitlyExpandDesignTimeFacades=true"
           }
           msbuild "$env:SLN_NAME" /p:Configuration=Release /m @extra
 
