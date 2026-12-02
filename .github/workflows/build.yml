@@ -55,7 +55,9 @@ jobs:
           nuget install Microsoft.NETFramework.ReferenceAssemblies.net452 -Version 1.0.3 -OutputDirectory "$env:RUNNER_TEMP\refasm"
           $path = "$env:RUNNER_TEMP\refasm\Microsoft.NETFramework.ReferenceAssemblies.net452.1.0.3\build\.NETFramework\v4.5.2"
           if (-not (Test-Path "$path\mscorlib.dll")) { throw "Reference assemblies not found at $path" }
-          "FRAMEWORK_PATH_OVERRIDE=$path" >> $env:GITHUB_ENV
+          if (-not (Test-Path "$path\Facades\System.Runtime.dll")) { throw "Facades not found at $path\Facades" }
+          # Trailing backslash matters: msbuild builds the Facades path by plain string concatenation
+          "FRAMEWORK_PATH_OVERRIDE=$path\" >> $env:GITHUB_ENV
 
       - name: Build (Release)
         shell: pwsh
@@ -65,7 +67,7 @@ jobs:
           if ($env:FRAMEWORK_PATH_OVERRIDE) {
             $extra += "/p:FrameworkPathOverride=$env:FRAMEWORK_PATH_OVERRIDE"
           }
-          msbuild "$env:SLN_NAME" /p:Configuration=Release /m @extra
+          msbuild "$env:SLN_NAME" /p:Configuration=Release /p:ImplicitlyExpandDesignTimeFacades=true /m /nologo /clp:ErrorsOnly @extra
 
       # Changelog = commit messages since the previous build-* tag
       # (first run: the last 20 commits)
@@ -107,3 +109,4 @@ jobs:
           body_path: changelog.md
           files: src/**/bin/Release/MGS2SSetup.exe
           fail_on_unmatched_files: true
+          
