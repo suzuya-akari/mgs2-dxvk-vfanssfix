@@ -1,8 +1,17 @@
-name: build-from-zip
+name: build-and-release
 
 on:
   push:
+    branches: [master, main]
   workflow_dispatch:
+    inputs:
+      notes:
+        description: "Optional release notes, shown above the commit list"
+        required: false
+        default: ""
+
+permissions:
+  contents: write   # needed to create the release and tag
 
 jobs:
   build:
@@ -10,6 +19,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history + tags, needed for the changelog
 
       # Finds the first .zip in the repo root and unpacks it into ./src
       - name: Unpack source zip
@@ -36,8 +47,8 @@ jobs:
         working-directory: ${{ env.SLN_DIR }}
         run: nuget restore "$env:SLN_NAME"
 
-      # The runner's .NET 4.5.2 targeting pack is missing (MSB3644), so use the
-      # reference assemblies from NuGet instead.
+      # The project targets .NET Framework 4.5.2, and the runner's targeting pack folder
+      # is missing/empty (MSB3644), so always use the reference assemblies from NuGet.
       - name: Get .NET 4.5.2 reference assemblies
         shell: pwsh
         run: |
@@ -46,37 +57,39 @@ jobs:
           if (-not (Test-Path "$path\mscorlib.dll")) { throw "Reference assemblies not found at $path" }
           "FRAMEWORK_PATH_OVERRIDE=$path" >> $env:GITHUB_ENV
 
-      # CS0012 fix: System.ValueTuple (netstandard1.0) needs the System.Runtime facade,
-      # which the project doesn't reference. Inject it into the csproj before building.
-      - name: Add System.Runtime facade reference to csproj
-        shell: pwsh
-        run: |
-          $facade = Join-Path $env:FRAMEWORK_PATH_OVERRIDE "Facades\System.Runtime.dll"
-          if (-not (Test-Path $facade)) {
-            Write-Host "Facades folder contents:"
-            Get-ChildItem (Join-Path $env:FRAMEWORK_PATH_OVERRIDE "Facades") -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
-            throw "System.Runtime.dll facade not found at $facade"
-          }
-          $csproj = Get-ChildItem -Path $env:SLN_DIR -Filter *.csproj -Recurse | Select-Object -First 1
-          Write-Host "Patching $($csproj.FullName)"
-          $xml = Get-Content -Raw -LiteralPath $csproj.FullName
-          $ref = "<Reference Include=`"System.Runtime`"><HintPath>$facade</HintPath><Private>False</Private></Reference>"
-          $pattern = '<Reference Include="System" />'
-          if ($xml -notmatch [regex]::Escape($pattern)) { throw "Could not find anchor reference in csproj" }
-          $xml = $xml.Replace($pattern, "$pattern`n    $ref")
-          Set-Content -LiteralPath $csproj.FullName -Value $xml -Encoding UTF8
-
       - name: Build (Release)
         shell: pwsh
         working-directory: ${{ env.SLN_DIR }}
         run: |
           $extra = @()
           if ($env:FRAMEWORK_PATH_OVERRIDE) {
-            $facades = Join-Path $env:FRAMEWORK_PATH_OVERRIDE "Facades"
             $extra += "/p:FrameworkPathOverride=$env:FRAMEWORK_PATH_OVERRIDE"
-            $extra += "/p:AdditionalLibPaths=$facades"
           }
           msbuild "$env:SLN_NAME" /p:Configuration=Release /m @extra
+
+      # Changelog = commit messages since the previous build-* tag
+      # (first run: the last 20 commits)
+      - name: Generate changelog
+        shell: pwsh
+        env:
+          NOTES: ${{ inputs.notes }}
+        run: |
+          $prev = git tag --list "build-*" --merged HEAD --sort=-v:refname | Select-Object -First 1
+          if ($prev) {
+            $log = git log "$prev..HEAD" --no-merges --pretty=format:"- %s (%h)"
+            $hdr = "Changes since $prev"
+          } else {
+            $log = git log -n 20 --no-merges --pretty=format:"- %s (%h)"
+            $hdr = "Recent changes"
+          }
+
+          $body = @()
+          if ($env:NOTES) { $body += $env:NOTES; $body += "" }
+          $body += "### $hdr"
+          if ($log) { $body += $log } else { $body += "- No new commits" }
+          $body | Set-Content -Path changelog.md -Encoding utf8
+          Get-Content changelog.md
+          $global:LASTEXITCODE = 0
 
       # Costura embeds the dependencies, so the exe is self-contained
       - uses: actions/upload-artifact@v4
@@ -84,3 +97,13 @@ jobs:
           name: MGS2SSetup
           path: src/**/bin/Release/MGS2SSetup.exe
           if-no-files-found: error
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: Build ${{ github.run_number }}
+          body_path: changelog.md
+          files: src/**/bin/Release/MGS2SSetup.exe
+          fail_on_unmatched_files: true
